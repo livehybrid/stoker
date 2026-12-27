@@ -1157,6 +1157,242 @@ class AuthStatus(BaseModel):
     user: Optional[UserOut] = None
 
 
+
+
+# --------------------------------------------------------------------------- #
+# Triggers (on-demand one-shot sends)
+# --------------------------------------------------------------------------- #
+
+# A trigger is addressed by name from CI (POST /api/triggers/<name>/fire), so
+# the name is kept URL-safe, and never all digits: a numeric path segment is
+# read as an id.
+_TRIGGER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+_TRIGGER_META_KEYS = ("index", "sourcetype", "source", "host")
+# Pasted events are stored on the trigger row; anything larger belongs in a pack.
+TRIGGER_EVENTS_TEXT_MAX = 256 * 1024
+_TRIGGER_MAX_REPLACEMENTS = 50
+# Thirty days: far beyond any scheduled search window, and a guard against a
+# typo that would write events into a bucket that is frozen on arrival.
+_TRIGGER_MAX_OFFSET_S = 30 * 86400.0
+
+
+def _validate_trigger_name(v):
+    # type: (str) -> str
+    v = (v or "").strip()
+    if not _TRIGGER_NAME_RE.match(v):
+        raise ValueError(
+            "name must be 1 to 120 characters of letters, digits, '.', '_' or "
+            "'-', starting with a letter or digit")
+    if v.isdigit():
+        raise ValueError("name must not be all digits (it would be read as an id)")
+    return v
+
+
+def _validate_trigger_overrides(v):
+    # type: (Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]
+    if v is None:
+        return None
+    unknown = sorted(k for k in v if k not in _TRIGGER_META_KEYS)
+    if unknown:
+        raise ValueError(
+            "overrides accepts only %s; got %s"
+            % (", ".join(_TRIGGER_META_KEYS), ", ".join(unknown)))
+    return {k: str(val).strip() for k, val in v.items()
+            if val is not None and str(val).strip()}
+
+
+class TriggerReplacement(BaseModel):
+    """A literal find-and-replace applied to every event's text before it is
+    sent: swap a capture's user, host or address for one your own detection,
+    asset list or identity list knows."""
+
+    find: str = Field(min_length=1, max_length=500)
+    replace: str = Field(default="", max_length=500)
+
+
+class TriggerOptions(BaseModel):
+    """When a trigger's events land, and how they are sent.
+
+    * ``count`` - events to render (an eventgen pack only; a replay pack or
+      pasted events send what they hold, once).
+    * ``window_s`` - fit the events into this many seconds. ``null`` keeps the
+      recorded gaps, ``0`` lands everything at one instant.
+    * ``backdate_s`` - end the timeline this long ago instead of now, for a
+      scheduled search whose window stops short of now.
+    * ``rewrite_timestamps`` - also move the ISO 8601 / syslog timestamps
+      inside each event's text (replay and pasted events), so an event opened
+      in Splunk reads as having happened when its ``_time`` says. On by
+      default; off sends the events byte-for-byte (``_time`` is right either
+      way, it travels separately).
+    * ``tag_events`` - stamp ``stoker_fire_id`` and ``stoker_trigger`` on each
+      event as indexed fields, so one fire's events can be found exactly.
+    * ``replacements`` - literal find-and-replace pairs, applied in order.
+    """
+
+    count: int = Field(default=1, ge=1)
+    window_s: Optional[float] = Field(default=None, ge=0, le=_TRIGGER_MAX_OFFSET_S)
+    backdate_s: float = Field(default=0.0, ge=0, le=_TRIGGER_MAX_OFFSET_S)
+    rewrite_timestamps: bool = True
+    tag_events: bool = True
+    replacements: List[TriggerReplacement] = Field(
+        default_factory=list, max_length=_TRIGGER_MAX_REPLACEMENTS)
+
+
+class _TriggerBody(BaseModel):
+    """What a trigger sends and where. Exactly one of ``pack_id`` (a replay
+    pack's dataset, or an eventgen pack to render) and ``events`` (events
+    pasted in, one per line) is set."""
+
+    pack_id: Optional[int] = None
+    events: Optional[str] = Field(default=None, max_length=TRIGGER_EVENTS_TEXT_MAX)
+    target_id: int
+    overrides: Optional[Dict[str, str]] = None
+    options: TriggerOptions = Field(default_factory=TriggerOptions)
+
+    @field_validator("overrides", mode="before")
+    @classmethod
+    def _clean_overrides(cls, v):
+        # type: (Any) -> Any
+        return _validate_trigger_overrides(v)
+
+    @field_validator("events")
+    @classmethod
+    def _blank_events_is_none(cls, v):
+        # type: (Optional[str]) -> Optional[str]
+        return v if v and v.strip() else None
+
+    def payload_error(self):
+        # type: () -> Optional[str]
+        """Why the payload source is invalid, or None. Checked by the route so
+        the answer is one clear sentence rather than a pydantic tree."""
+        if self.pack_id is None and self.events is None:
+            return "give the trigger a pack_id or some events to send"
+        if self.pack_id is not None and self.events is not None:
+            return "give the trigger a pack_id or events, not both"
+        return None
+
+
+class TriggerCreate(_TriggerBody):
+    name: str
+    description: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        # type: (str) -> str
+        return _validate_trigger_name(v)
+
+
+class TriggerUpdate(TriggerCreate):
+    """PUT replaces the whole trigger (the same body as create)."""
+
+
+class TriggerPreviewRequest(_TriggerBody):
+    """Preview a trigger that has not been saved: the same body, no name."""
+
+    limit: int = Field(default=20, ge=1, le=200)
+    refresh_dataset: bool = False
+
+
+class TriggerFireRequest(BaseModel):
+    """Body for POST /triggers/{id-or-name}/fire. Every field is optional; an
+    empty body fires the trigger exactly as saved. A field given here applies
+    to this fire only: ``overrides`` merge over the saved ones key by key, the
+    rest replace the saved value."""
+
+    overrides: Optional[Dict[str, str]] = None
+    count: Optional[int] = Field(default=None, ge=1)
+    window_s: Optional[float] = Field(default=None, ge=0, le=_TRIGGER_MAX_OFFSET_S)
+    backdate_s: Optional[float] = Field(default=None, ge=0, le=_TRIGGER_MAX_OFFSET_S)
+    replacements: Optional[List[TriggerReplacement]] = Field(
+        default=None, max_length=_TRIGGER_MAX_REPLACEMENTS)
+    # Fetch a dataset_url pack's dataset again instead of using the kept copy.
+    refresh_dataset: bool = False
+
+    @field_validator("overrides", mode="before")
+    @classmethod
+    def _clean_overrides(cls, v):
+        # type: (Any) -> Any
+        return _validate_trigger_overrides(v)
+
+
+class TriggerFireOut(BaseModel):
+    """One firing: what was sent, where it landed and how HEC answered.
+
+    ``search`` is an SPL search that finds exactly this fire's events. ``ok``
+    is the one field a pipeline needs: every event was accepted."""
+
+    fire_id: str
+    trigger_id: int
+    trigger: str
+    ok: bool
+    status: str  # ok | partial | failed
+    fired_at: datetime.datetime
+    fired_by: Optional[str] = None
+    events_total: int
+    events_sent: int
+    bytes_sent: int
+    earliest_s: Optional[float] = None
+    latest_s: Optional[float] = None
+    duration_ms: Optional[float] = None
+    http_status: Optional[int] = None
+    error: Optional[str] = None
+    kind: Optional[str] = None
+    payload: Optional[str] = None
+    target_id: Optional[int] = None
+    target: Optional[str] = None
+    index: Optional[str] = None
+    sourcetype: Optional[str] = None
+    source: Optional[str] = None
+    host: Optional[str] = None
+    tagged: bool = False
+    search: Optional[str] = None
+
+
+class TriggerOut(BaseModel):
+    id: int
+    name: str
+    description: Optional[str] = None
+    pack_id: Optional[int] = None
+    pack_name: Optional[str] = None
+    # Whether the trigger carries pasted events, and how many. The text itself
+    # is returned only by GET /triggers/{id} (it can be a quarter of a megabyte).
+    has_events: bool = False
+    events_count: int = 0
+    events: Optional[str] = None
+    target_id: int
+    target_name: Optional[str] = None
+    overrides: Dict[str, str] = Field(default_factory=dict)
+    options: TriggerOptions = Field(default_factory=TriggerOptions)
+    created_by: Optional[str] = None
+    created_at: datetime.datetime
+    fire_count: int = 0
+    last_fire: Optional[TriggerFireOut] = None
+
+
+class TriggerPreviewEvent(BaseModel):
+    time_s: float
+    event: str
+
+
+class TriggerPreviewOut(BaseModel):
+    """What a fire would send, without sending it."""
+
+    kind: str  # replay | rendered | inline
+    payload: str
+    events_total: int
+    bytes_total: int
+    timestamps_parsed: int
+    # Seconds between the earliest and latest recognised timestamp; null when
+    # none was recognised (or for a rendered pack, which records none).
+    recorded_span_s: Optional[float] = None
+    earliest_s: Optional[float] = None
+    latest_s: Optional[float] = None
+    meta: Dict[str, str] = Field(default_factory=dict)
+    notes: List[str] = Field(default_factory=list)
+    events: List[TriggerPreviewEvent] = Field(default_factory=list)
+
+
 __all__ = [
     # targets
     "TargetCreate", "TargetOut", "TargetTestResult",
@@ -1177,4 +1413,8 @@ __all__ = [
     "UserOut", "UserCreate", "UserUpdate", "LoginRequest", "SetupRequest", "AuthStatus",
     # api tokens
     "ApiTokenCreate", "ApiTokenOut", "ApiTokenCreated",
+    # triggers
+    "TriggerCreate", "TriggerUpdate", "TriggerOut", "TriggerOptions",
+    "TriggerReplacement", "TriggerFireRequest", "TriggerFireOut",
+    "TriggerPreviewRequest", "TriggerPreviewOut", "TriggerPreviewEvent",
 ]

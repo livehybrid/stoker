@@ -54,7 +54,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import configio, packsource
-from .models import Repo, Spec, Target
+from .models import Repo, Spec, Target, Trigger
 
 log = logging.getLogger("stoker.configsource")
 
@@ -71,7 +71,8 @@ PUSH_INTERVAL_S = 15.0
 # Each section of the document and the field that names a row in it.
 _SECTIONS = (("targets", "name", Target.name),
              ("repos", "url", Repo.url),
-             ("specs", "name", Spec.name))
+             ("specs", "name", Spec.name),
+             ("triggers", "name", Trigger.name))
 
 
 class ConfigSourceError(Exception):

@@ -18,6 +18,7 @@ import { Route as ReposRouteImport } from './routes/repos'
 import { Route as RunsRouteImport } from './routes/runs'
 import { Route as SpecsRouteImport } from './routes/specs'
 import { Route as TargetsRouteImport } from './routes/targets'
+import { Route as TriggersRouteImport } from './routes/triggers'
 import { Route as UsersRouteImport } from './routes/users'
 import { Route as MetricPacksNewRouteImport } from './routes/metric-packs.new'
 import { Route as RunsRunIdRouteImport } from './routes/runs_.$runId'
@@ -68,6 +69,11 @@ const TargetsRoute = TargetsRouteImport.update({
   path: '/targets',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TriggersRoute = TriggersRouteImport.update({
+  id: '/triggers',
+  path: '/triggers',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const UsersRoute = UsersRouteImport.update({
   id: '/users',
   path: '/users',
@@ -99,6 +105,7 @@ export interface FileRoutesByFullPath {
   '/runs': typeof RunsRoute
   '/specs': typeof SpecsRoute
   '/targets': typeof TargetsRoute
+  '/triggers': typeof TriggersRoute
   '/users': typeof UsersRoute
   '/metric-packs/new': typeof MetricPacksNewRoute
   '/runs/$runId': typeof RunsRunIdRoute
@@ -114,6 +121,7 @@ export interface FileRoutesByTo {
   '/runs': typeof RunsRoute
   '/specs': typeof SpecsRoute
   '/targets': typeof TargetsRoute
+  '/triggers': typeof TriggersRoute
   '/users': typeof UsersRoute
   '/metric-packs/new': typeof MetricPacksNewRoute
   '/runs/$runId': typeof RunsRunIdRoute
@@ -130,6 +138,7 @@ export interface FileRoutesById {
   '/runs': typeof RunsRoute
   '/specs': typeof SpecsRoute
   '/targets': typeof TargetsRoute
+  '/triggers': typeof TriggersRoute
   '/users': typeof UsersRoute
   '/metric-packs/new': typeof MetricPacksNewRoute
   '/runs_/$runId': typeof RunsRunIdRoute
@@ -147,6 +156,7 @@ export interface FileRouteTypes {
     | '/runs'
     | '/specs'
     | '/targets'
+    | '/triggers'
     | '/users'
     | '/metric-packs/new'
     | '/runs/$runId'
@@ -162,6 +172,7 @@ export interface FileRouteTypes {
     | '/runs'
     | '/specs'
     | '/targets'
+    | '/triggers'
     | '/users'
     | '/metric-packs/new'
     | '/runs/$runId'
@@ -177,6 +188,7 @@ export interface FileRouteTypes {
     | '/runs'
     | '/specs'
     | '/targets'
+    | '/triggers'
     | '/users'
     | '/metric-packs/new'
     | '/runs_/$runId'
@@ -193,6 +205,7 @@ export interface RootRouteChildren {
   RunsRoute: typeof RunsRoute
   SpecsRoute: typeof SpecsRoute
   TargetsRoute: typeof TargetsRoute
+  TriggersRoute: typeof TriggersRoute
   UsersRoute: typeof UsersRoute
   MetricPacksNewRoute: typeof MetricPacksNewRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
@@ -264,6 +277,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TargetsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/triggers': {
+      id: '/triggers'
+      path: '/triggers'
+      fullPath: '/triggers'
+      preLoaderRoute: typeof TriggersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/users': {
       id: '/users'
       path: '/users'
@@ -305,6 +325,7 @@ const rootRouteChildren: RootRouteChildren = {
   RunsRoute: RunsRoute,
   SpecsRoute: SpecsRoute,
   TargetsRoute: TargetsRoute,
+  TriggersRoute: TriggersRoute,
   UsersRoute: UsersRoute,
   MetricPacksNewRoute: MetricPacksNewRoute,
   RunsRunIdRoute: RunsRunIdRoute,

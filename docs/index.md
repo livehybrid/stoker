@@ -57,7 +57,8 @@ flowchart TB
     AGENT -->|"gzip HEC POST"| SPLUNK
 ```
 
-The control plane never generates load itself. It owns state in Postgres (the
+The control plane never generates load itself (the one capped exception is a
+[trigger](TRIGGERS.md), a few events sent on demand). It owns state in Postgres (the
 source of truth), mints a per-run JWT, and drives a pluggable **ExecutionDriver**
 to launch worker containers. Each worker is an **agent** plus an **engine
 subprocess**: the engine only produces events and hands each one to the agent
@@ -73,6 +74,8 @@ token bucket, HEC delivery and the whole control-plane conversation. Commands
   (incl. API tokens and OpenAPI), auth and run lifecycle.
 - [Packs](PACKS.md) — the authoritative pack-format reference (eventgen, Piston
   and metric packs, `dataset_url` safety, git sync).
+- [Triggers](TRIGGERS.md): fire the events a detection is written for, on
+  demand, from the UI or a pipeline.
 - [Integration harness](harness.md) — a pytest suite that drives a live
   deployment over the API and asserts the indexed counts in Splunk.
 - [Phase 0 review](PHASE0-REVIEW.md) — the adversarial review of the worker.

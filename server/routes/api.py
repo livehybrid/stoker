@@ -46,6 +46,7 @@ from ..models import (
     RunEvent,
     Spec,
     Target,
+    Trigger,
     WorkerLease,
     utcnow,
 )
@@ -249,6 +250,15 @@ def delete_target(target_id: int, db: Session = Depends(get_db)):
             status_code=409,
             detail="target %s is referenced by one or more specs; delete those first" % target_id,
         )
+    used_by = db.execute(
+        select(Trigger.name).where(Trigger.target_id == target_id).limit(1)
+    ).scalars().first()
+    if used_by is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="target %s is used by trigger %r; delete or repoint it first"
+            % (target_id, used_by),
+        )
     db.delete(target)
     db.commit()
     return Response(status_code=204)
@@ -351,6 +361,16 @@ def delete_repo(repo_id: int, db: Session = Depends(get_db)):
                 detail=(
                     "repo %s has packs referenced by one or more specs; delete "
                     "those specs first" % repo_id),
+            )
+        trig = db.execute(
+            select(Trigger.name).where(Trigger.pack_id.in_(pack_ids)).limit(1)
+        ).scalars().first()
+        if trig is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "repo %s has a pack used by trigger %r; delete or repoint "
+                    "it first" % (repo_id, trig)),
             )
         for pack in db.execute(
                 select(Pack).where(Pack.id.in_(pack_ids))).scalars().all():
@@ -655,6 +675,15 @@ def delete_pack(
         raise HTTPException(
             status_code=409,
             detail="pack %s is referenced by one or more specs; delete those first" % pack_id,
+        )
+    used_by = db.execute(
+        select(Trigger.name).where(Trigger.pack_id == pack_id).limit(1)
+    ).scalars().first()
+    if used_by is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="pack %s is used by trigger %r; delete or repoint it first"
+            % (pack_id, used_by),
         )
     if _is_builtin_pack(pack):
         raise HTTPException(

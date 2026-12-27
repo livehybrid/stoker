@@ -84,6 +84,15 @@ DEFAULT_BACKPRESSURE_MIN_RATE_FRACTION = 0.1
 DEFAULT_RAWREPLAY_MAX_DATASET_BYTES = 512 * 1024 * 1024  # 512 MiB
 DEFAULT_RAWREPLAY_FETCH_TIMEOUT_S = 120.0
 
+# Triggers (on-demand one-shot sends, server/triggers.py). A trigger is sent by
+# the control plane itself, so it is capped: it is for the handful of events a
+# detection fires on, never for load. A payload over either cap is refused with
+# a pointer to a replay run, which is the tool for volume.
+DEFAULT_TRIGGER_MAX_EVENTS = 20000
+DEFAULT_TRIGGER_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB of raw event text
+# Per-request HTTP timeout for a trigger's HEC POSTs.
+DEFAULT_TRIGGER_HEC_TIMEOUT_S = 30.0
+
 # Pack upload (POST /api/packs/upload): where extracted packs land, and the
 # resource caps on the UNTRUSTED archive an operator uploads. The directory
 # sits beside BUNDLE_DIR / REPO_CLONE_DIR on the control-plane volume so
@@ -207,6 +216,14 @@ class Settings:
     # would exceed this is refused. Fetch timeout in seconds.
     rawreplay_max_dataset_bytes: int = DEFAULT_RAWREPLAY_MAX_DATASET_BYTES
     rawreplay_fetch_timeout_s: float = DEFAULT_RAWREPLAY_FETCH_TIMEOUT_S
+
+    # --- Triggers (on-demand one-shot sends) --------------------------------- #
+    # Caps on what one fire may send (events, and bytes of raw event text) and
+    # the per-request timeout of its HEC POSTs. All defaulted so existing
+    # Settings(...) call sites stay valid.
+    trigger_max_events: int = DEFAULT_TRIGGER_MAX_EVENTS
+    trigger_max_bytes: int = DEFAULT_TRIGGER_MAX_BYTES
+    trigger_hec_timeout_s: float = DEFAULT_TRIGGER_HEC_TIMEOUT_S
 
     # --- Pack upload (archives via the operator API) ------------------------- #
     # Where uploaded packs are extracted to (env PACK_UPLOAD_DIR; a persistent
@@ -669,6 +686,12 @@ def load_settings(env=None):
         rawreplay_fetch_timeout_s=_get_float(
             env, "RAWREPLAY_FETCH_TIMEOUT_S",
             DEFAULT_RAWREPLAY_FETCH_TIMEOUT_S),
+        trigger_max_events=_get_int(
+            env, "STOKER_TRIGGER_MAX_EVENTS", DEFAULT_TRIGGER_MAX_EVENTS),
+        trigger_max_bytes=_get_int(
+            env, "STOKER_TRIGGER_MAX_BYTES", DEFAULT_TRIGGER_MAX_BYTES),
+        trigger_hec_timeout_s=_get_float(
+            env, "STOKER_TRIGGER_HEC_TIMEOUT_S", DEFAULT_TRIGGER_HEC_TIMEOUT_S),
         pack_upload_dir=_get(env, "PACK_UPLOAD_DIR", DEFAULT_PACK_UPLOAD_DIR)
         or DEFAULT_PACK_UPLOAD_DIR,
         pack_upload_max_archive_bytes=_get_int(

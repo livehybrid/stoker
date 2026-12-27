@@ -506,6 +506,7 @@ def create_app():
     from .routes.packbuilder import router as pack_builder_router
     from .routes.config import router as config_router
     from .routes.tokens import router as tokens_router
+    from .routes.triggers import router as triggers_router
 
     app.include_router(agent_router)
     app.include_router(api_router)
@@ -515,6 +516,7 @@ def create_app():
     app.include_router(config_router)
     app.include_router(metric_packs_router)
     app.include_router(pack_builder_router)
+    app.include_router(triggers_router)
 
     # Session guard for /api/* (agent + webhook + unauthenticated auth endpoints
     # are exempt; the SPA shell and /healthz are public). Installed after the

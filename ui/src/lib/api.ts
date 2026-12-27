@@ -60,6 +60,12 @@ import type {
   TargetUpdate,
   TargetOut,
   TargetTestResult,
+  TriggerBody,
+  TriggerCreate,
+  TriggerFireOut,
+  TriggerFireRequest,
+  TriggerOut,
+  TriggerPreview,
   UserCreate,
   UserOut,
   UserUpdate,
@@ -456,6 +462,57 @@ export const users = {
   delete: (id: number) => request<void>("DELETE", `/users/${id}`),
 };
 
+// --------------------------------------------------------------------------- //
+// Triggers (fire a known set of events on demand)
+// --------------------------------------------------------------------------- //
+
+function isFireResult(value: unknown): value is TriggerFireOut {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as { fire_id?: unknown }).fire_id === "string"
+  );
+}
+
+// `ref` is a trigger's id or its name: the API takes either.
+export const triggers = {
+  list: () => request<TriggerOut[]>("GET", "/triggers"),
+  get: (ref: number | string) =>
+    request<TriggerOut>("GET", `/triggers/${encodeURIComponent(ref)}`),
+  create: (body: TriggerCreate) =>
+    request<TriggerOut>("POST", "/triggers", { body }),
+  update: (ref: number | string, body: TriggerCreate) =>
+    request<TriggerOut>("PUT", `/triggers/${encodeURIComponent(ref)}`, { body }),
+  delete: (ref: number | string) =>
+    request<void>("DELETE", `/triggers/${encodeURIComponent(ref)}`),
+  // What an unsaved trigger would send. Sends nothing.
+  preview: (body: TriggerBody & { limit?: number; refresh_dataset?: boolean }) =>
+    request<TriggerPreview>("POST", "/triggers/preview", { body }),
+  previewSaved: (ref: number | string, limit = 20) =>
+    request<TriggerPreview>(
+      "GET", `/triggers/${encodeURIComponent(ref)}/preview`, { query: { limit } }),
+  // A fire HEC refused is a 502 carrying the same body as a success (so a
+  // pipeline's `curl --fail` stops on it). For the page that is a result to
+  // show, not an exception: only a fire that could not be attempted throws.
+  fire: async (
+    ref: number | string,
+    body: TriggerFireRequest = {},
+  ): Promise<TriggerFireOut> => {
+    try {
+      return await request<TriggerFireOut>(
+        "POST", `/triggers/${encodeURIComponent(ref)}/fire`, { body });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 502 && isFireResult(err.detail)) {
+        return err.detail;
+      }
+      throw err;
+    }
+  },
+  fires: (ref: number | string, limit = 50) =>
+    request<TriggerFireOut[]>(
+      "GET", `/triggers/${encodeURIComponent(ref)}/fires`, { query: { limit } }),
+};
+
 // Grouped export for `import { api } from "@/lib/api"` ergonomics.
 export const api = {
   targets,
@@ -467,6 +524,7 @@ export const api = {
   packBuilder,
   specs,
   runs,
+  triggers,
   auth,
   users,
   config,

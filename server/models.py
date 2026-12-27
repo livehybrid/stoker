@@ -277,6 +277,79 @@ class Run(Base):
         back_populates="run", cascade="all, delete-orphan")
 
 
+class Trigger(Base):
+    """A saved one-shot: a small, known set of events fired at a target on demand.
+
+    Where a :class:`Spec` describes sustained load delivered by a worker fleet,
+    a trigger describes a handful of events that should land once, now - the
+    events a detection is written to fire on. It is sent by the control plane
+    itself, straight to the target's HEC, so a fire takes about a second and
+    needs no execution backend (see :mod:`server.triggers`).
+
+    Exactly one payload source is set: ``pack_id`` (a rawreplay pack's dataset,
+    or an eventgen pack rendered in-process) or ``events_text`` (events pasted
+    into the trigger, one per line). ``overrides_json`` carries
+    index/sourcetype/source/host; ``options_json`` the timing and delivery
+    knobs validated by :class:`server.schemas.TriggerOptions`.
+    """
+
+    __tablename__ = "triggers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # URL-safe and unique: a trigger is addressed by name from CI
+    # (POST /api/triggers/<name>/fire), where ids differ between instances.
+    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pack_id: Mapped[Optional[int]] = mapped_column(ForeignKey("packs.id"), nullable=True)
+    events_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("targets.id"), nullable=False)
+    overrides_json: Mapped[Optional[Any]] = mapped_column(JSON_VARIANT, nullable=True)
+    options_json: Mapped[Optional[Any]] = mapped_column(JSON_VARIANT, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime.datetime] = _ts_column(nullable=False, default=utcnow)
+
+    pack: Mapped[Optional[Pack]] = relationship()
+    target: Mapped[Target] = relationship()
+    fires: Mapped[list["TriggerFire"]] = relationship(
+        back_populates="trigger", cascade="all, delete-orphan")
+
+
+class TriggerFire(Base):
+    """One firing of a trigger: what was sent, where it landed and how HEC answered.
+
+    ``fire_id`` is the public handle. It is stamped on every event of the fire
+    as the indexed field ``stoker_fire_id`` (unless the trigger opts out), so
+    the exact events of one fire can be found, counted or removed in Splunk.
+    """
+
+    __tablename__ = "trigger_fires"
+    __table_args__ = (
+        Index("ix_trigger_fires_trigger_fired", "trigger_id", "fired_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trigger_id: Mapped[int] = mapped_column(ForeignKey("triggers.id"), nullable=False)
+    fire_id: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    fired_at: Mapped[datetime.datetime] = _ts_column(nullable=False, default=utcnow)
+    fired_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # ok | partial | failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    events_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    events_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bytes_sent: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # Epoch seconds of the earliest and latest event time written (_time).
+    earliest_s: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    latest_s: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    duration_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    http_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Non-secret record of what the fire resolved to: target name, index,
+    # sourcetype, source, host, payload kind, timestamps parsed.
+    detail_json: Mapped[Optional[Any]] = mapped_column(JSON_VARIANT, nullable=True)
+
+    trigger: Mapped[Trigger] = relationship(back_populates="fires")
+
+
 class WorkerLease(Base):
     """A single slot's lease: the unit of fencing identity for a run.
 
@@ -514,6 +587,8 @@ __all__ = [
     "Bundle",
     "Spec",
     "Run",
+    "Trigger",
+    "TriggerFire",
     "WorkerLease",
     "MetricSample",
     "RunEvent",

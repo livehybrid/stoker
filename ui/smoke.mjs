@@ -136,12 +136,40 @@ const LEASE = {
     assigned_json: { eps: 500 },
 };
 
+const TRIGGER = {
+    id: 3,
+    name: 'ssh-brute-force',
+    description: 'Excessive failed SSH logins',
+    pack_id: 5,
+    pack_name: 'apache-access',
+    has_events: false,
+    events_count: 0,
+    target_id: 1,
+    target_name: 'lab-hec',
+    overrides: { index: 'sec_demo' },
+    options: { count: 1, window_s: null, backdate_s: 0, rewrite_timestamps: true,
+               tag_events: true, replacements: [] },
+    created_by: 'will',
+    created_at: now,
+    fire_count: 2,
+    last_fire: {
+        fire_id: '42377805d0884f1d', trigger_id: 3, trigger: 'ssh-brute-force', ok: false,
+        status: 'partial', fired_at: now, fired_by: 'will', events_total: 74, events_sent: 40,
+        bytes_sent: 5120, earliest_s: 1788937140, latest_s: 1788937187, duration_ms: 18,
+        http_status: 503, error: 'HEC answered HTTP 503: Server is busy (code 9)',
+        kind: 'replay', payload: 'apache-access', target_id: 1, target: 'lab-hec',
+        index: 'sec_demo', sourcetype: 'linux_secure', source: null, host: null, tagged: true,
+        search: 'index="sec_demo" stoker_fire_id::42377805d0884f1d',
+    },
+};
+
 const ROUTES = {
     '/auth/status': { authenticated: true, setup_needed: false, sso_enabled: false, user: USER },
     '/auth/me': USER,
     '/targets': [TARGET],
     '/specs': [SPEC],
     '/packs': [PACK],
+    '/triggers': [TRIGGER],
     '/repos': [REPO],
     '/runs': [RUN],
     '/users': [USER],
@@ -533,6 +561,14 @@ const go = async (pathname) => {
 
     await go('/repos');
     await check('repos', 'livehybrid/packs');
+
+    await go('/triggers');
+    await check('triggers', 'ssh-brute-force');
+    await check('triggers: last fire outcome', 'partial');
+    await check('triggers: new trigger form', 'New trigger');
+    await waitFor('triggers: a fire button per trigger', () =>
+        Array.from(window.document.querySelectorAll('button')).some(
+            (b) => (b.textContent || '').trim() === 'Fire'));
 
     await go('/targets');
     await check('targets', 'lab-hec');

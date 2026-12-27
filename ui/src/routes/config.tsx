@@ -80,7 +80,7 @@ function ConfigPage() {
     onSuccess: (r) => {
       setReport(r);
       toast.success(
-        `Imported ${r.targets} target(s), ${r.repos} repo(s), ${r.specs} spec(s)`,
+        `Imported ${r.targets} target(s), ${r.repos} repo(s), ${r.specs} spec(s), ${r.triggers ?? 0} trigger(s)`,
       );
       // Everything this touches is listed elsewhere in the app.
       qc.invalidateQueries();
@@ -107,7 +107,7 @@ function ConfigPage() {
     <Stack $gap="large">
       <PageHeader
         title="Configuration"
-        subtitle="Back up this instance's targets, pack repos and specs, or restore them."
+        subtitle="Back up this instance's targets, pack repos, specs and triggers, or restore them."
       />
 
       <Card title="Shared copy">
@@ -124,7 +124,7 @@ function ConfigPage() {
       <Card title="Download">
         <Stack $gap="small">
           <Muted>
-            Targets, pack repos and specs as JSON. Runs, metrics and the packs
+            Targets, pack repos, specs and triggers as JSON. Runs, metrics and the packs
             themselves are not included: this is the configuration you authored,
             not what the instance has done.
           </Muted>
@@ -182,7 +182,8 @@ function ConfigPage() {
               <Muted>
                 Created <Strong>{report.targets}</Strong> target(s),{" "}
                 <Strong>{report.repos}</Strong> repo(s),{" "}
-                <Strong>{report.specs}</Strong> spec(s). Anything already present
+                <Strong>{report.specs}</Strong> spec(s),{" "}
+                <Strong>{report.triggers ?? 0}</Strong> trigger(s). Anything already present
                 was updated in place.
               </Muted>
               {report.warnings.length > 0 && (

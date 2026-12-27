@@ -3,8 +3,8 @@
 The point is a disposable deployment: configure an instance, export the JSON,
 then tear the environment down including its PersistentVolumeClaims and bring it
 back from the file. So the export has to describe configuration an operator
-authored (targets, pack repos, job specs) and nothing a run produced (runs,
-leases, metrics, packs themselves), and it has to restore onto an empty database
+authored (targets, pack repos, job specs, triggers) and nothing a run produced
+(runs, leases, metrics, fire history, packs themselves), and it has to restore onto an empty database
 without a single id lining up with the old one.
 
 **Nothing is addressed by id.** A restored instance allocates its own primary
@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import Pack, Repo, Spec, Target
+from .models import Pack, Repo, Spec, Target, Trigger
 
 log = logging.getLogger("stoker.configio")
 
@@ -62,6 +62,11 @@ SPEC_FIELDS = ["name", "ref", "engine", "overrides_json", "rate_mode", "rate_val
                "interval_s", "workers", "duration_s", "fleet", "strict_release",
                "driver_opts_json", "eventgen_impl", "fast_envelope", "rate_shape",
                "extra_pack_ids_json"]
+
+# A trigger's pasted events travel with it (they ARE the configuration); its
+# fire history does not.
+TRIGGER_FIELDS = ["name", "description", "events_text", "overrides_json",
+                  "options_json"]
 
 
 class ConfigError(Exception):
@@ -99,6 +104,7 @@ def export_config(db, include_secrets=True, settings=None):
         "targets": [],
         "repos": [],
         "specs": [],
+        "triggers": [],
     }  # type: Dict[str, Any]
 
     for target in db.scalars(select(Target).order_by(Target.name)).all():
@@ -119,6 +125,12 @@ def export_config(db, include_secrets=True, settings=None):
         row["target"] = spec.target.name if spec.target is not None else None
         row["pack"] = spec.pack.name if spec.pack is not None else None
         doc["specs"].append(row)
+
+    for trigger in db.scalars(select(Trigger).order_by(Trigger.name)).all():
+        row = {f: getattr(trigger, f) for f in TRIGGER_FIELDS}
+        row["target"] = trigger.target.name if trigger.target is not None else None
+        row["pack"] = trigger.pack.name if trigger.pack is not None else None
+        doc["triggers"].append(row)
 
     return doc
 
@@ -168,7 +180,8 @@ def import_config(db, doc, settings=None):
     afterwards), and the next import picks it up. Failing the whole restore over
     that would leave the operator with nothing.
     """
-    report = {"targets": 0, "repos": 0, "specs": 0, "skipped": [], "warnings": []}  # type: Dict[str, Any]
+    report = {"targets": 0, "repos": 0, "specs": 0, "triggers": 0,
+              "skipped": [], "warnings": []}  # type: Dict[str, Any]
 
     want = doc.get("master_key_fingerprint")
     have = master_key_fingerprint(settings)
@@ -254,6 +267,43 @@ def import_config(db, doc, settings=None):
         for field in SPEC_FIELDS:
             if field in row and field != "name":
                 setattr(spec, field, row[field])
+
+    for row in doc.get("triggers") or []:
+        name = (row.get("name") or "").strip()
+        if not name:
+            report["skipped"].append("a trigger with no name")
+            continue
+        target_name, pack_name = row.get("target"), row.get("pack")
+        target = (db.scalar(select(Target).where(Target.name == target_name))
+                  if target_name else None)
+        pack = (db.scalar(select(Pack).where(Pack.name == pack_name))
+                if pack_name else None)
+        if target is None:
+            # A trigger cannot exist without somewhere to send to.
+            report["skipped"].append(
+                "trigger %r: target %r is not registered" % (name, target_name))
+            continue
+        if pack_name and pack is None:
+            report["skipped"].append(
+                "trigger %r: pack %r is not indexed yet (re-run the import "
+                "after the repo has synced)" % (name, pack_name))
+            continue
+        if pack is None and not (row.get("events_text") or "").strip():
+            report["skipped"].append(
+                "trigger %r: it names no pack and carries no events" % name)
+            continue
+        trigger = db.scalar(select(Trigger).where(Trigger.name == name))
+        if trigger is None:
+            trigger = Trigger(name=name, target_id=target.id, created_by="config-import")
+            db.add(trigger)
+            report["triggers"] += 1
+        trigger.target_id = target.id
+        trigger.pack_id = pack.id if pack else None
+        for field in TRIGGER_FIELDS:
+            if field in row and field != "name":
+                setattr(trigger, field, row[field])
+        if pack is not None:
+            trigger.events_text = None
 
     db.flush()
     return report

@@ -128,6 +128,64 @@ def preview_pack(pack_dir, n=PREVIEW_N_DEFAULT):
     return out
 
 
+def render_events(pack_dir, when):
+    # type: (str, List[datetime.datetime]) -> List[str]
+    """Render one event per entry of ``when``, each stamped at its own time.
+
+    The same render as :func:`preview_pack` (first sample-mode stanza, the same
+    token support, the same confinement to the pack directory), but the caller
+    chooses how many events and what time each one carries, so a timestamp
+    token writes that event's own time rather than one shared ``now``. This is
+    what a trigger sends for an eventgen pack (:mod:`server.triggers`); it is
+    not clamped to the preview maximum, so the caller bounds ``when``.
+
+    Returns ``[]`` when the pack has no usable sample stanza.
+    """
+    pack_root = os.path.realpath(pack_dir)
+    if not when or not os.path.isdir(pack_root):
+        return []
+    parser = _read_conf(os.path.join(pack_root, bundles.CONF_RELPATH))
+    if parser is None:
+        return []
+    stanza = _first_sample_stanza(parser)
+    if stanza is None:
+        return []
+    lines = _sample_pool(parser, stanza, pack_root)
+    if not lines:
+        return []
+    tokens = [_resolve_file_token(t, pack_root) for t in _stanza_tokens(parser, stanza)]
+    return [_render_line(lines[i % len(lines)], tokens, moment, {})
+            for i, moment in enumerate(when)]
+
+
+def sample_stanza_metadata(pack_dir):
+    # type: (str) -> Dict[str, str]
+    """The index/sourcetype/source/host the first sample stanza declares.
+
+    An eventgen stanza names its own output metadata, and the engine stamps
+    it on every event; a trigger rendering the pack in-process has to honour
+    the same keys or its events would land under different metadata than a
+    run of the same pack. ``[global]``/``[default]`` values fill what the
+    stanza leaves unset, as they do in eventgen.
+    """
+    pack_root = os.path.realpath(pack_dir)
+    parser = _read_conf(os.path.join(pack_root, bundles.CONF_RELPATH))
+    if parser is None:
+        return {}
+    stanza = _first_sample_stanza(parser)
+    if stanza is None:
+        return {}
+    sections = [stanza] + [s for s in parser.sections() if s.lower() in _GLOBAL_SECTIONS]
+    out = {}  # type: Dict[str, str]
+    for key in ("index", "sourcetype", "source", "host"):
+        for section in sections:
+            value = (parser.get(section, key, fallback=None) or "").strip()
+            if value:
+                out[key] = value
+                break
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Conf + stanza resolution (reuses the linter's parser construction).
 # --------------------------------------------------------------------------- #

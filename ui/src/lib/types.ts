@@ -193,6 +193,8 @@ export interface ConfigImportReport {
   targets: number;
   repos: number;
   specs: number;
+  // Absent from a control plane older than triggers.
+  triggers?: number;
   skipped: string[];
   warnings: string[];
   found?: boolean;
@@ -758,4 +760,119 @@ export interface WordlistInfo {
   custom: boolean; // saved by an operator (deletable)
   count: number;
   sample: string[];
+}
+
+// --------------------------------------------------------------------------- //
+// Triggers: a saved one-shot (events + a target), fired on demand. Mirrors the
+// Trigger* schemas in server/schemas.py.
+// --------------------------------------------------------------------------- //
+
+export interface TriggerReplacement {
+  find: string;
+  replace: string;
+}
+
+export interface TriggerOptions {
+  // Events to render (eventgen packs only; a replay pack sends its dataset).
+  count: number;
+  // null = keep the recorded gaps; 0 = one instant; N = fit into N seconds.
+  window_s: number | null;
+  // End the timeline this many seconds ago rather than now.
+  backdate_s: number;
+  rewrite_timestamps: boolean;
+  tag_events: boolean;
+  replacements: TriggerReplacement[];
+}
+
+export type TriggerOverrides = Partial<
+  Record<"index" | "sourcetype" | "source" | "host", string>
+>;
+
+// Exactly one of pack_id / events.
+export interface TriggerBody {
+  pack_id?: number | null;
+  events?: string | null;
+  target_id: number;
+  overrides?: TriggerOverrides;
+  options?: Partial<TriggerOptions>;
+}
+
+export interface TriggerCreate extends TriggerBody {
+  name: string;
+  description?: string | null;
+}
+
+// Every field is optional: anything present applies to that one fire only.
+export interface TriggerFireRequest {
+  overrides?: TriggerOverrides;
+  count?: number;
+  window_s?: number | null;
+  backdate_s?: number;
+  replacements?: TriggerReplacement[];
+  refresh_dataset?: boolean;
+}
+
+// POST /api/triggers/{ref}/fire: 200 when every event was accepted, 502 with
+// the same body when HEC refused or was unreachable.
+export interface TriggerFireOut {
+  fire_id: string;
+  trigger_id: number;
+  trigger: string;
+  ok: boolean;
+  status: string; // ok | partial | failed
+  fired_at: string;
+  fired_by?: string | null;
+  events_total: number;
+  events_sent: number;
+  bytes_sent: number;
+  earliest_s?: number | null;
+  latest_s?: number | null;
+  duration_ms?: number | null;
+  http_status?: number | null;
+  error?: string | null;
+  kind?: string | null; // replay | rendered | inline
+  payload?: string | null;
+  target_id?: number | null;
+  target?: string | null;
+  index?: string | null;
+  sourcetype?: string | null;
+  source?: string | null;
+  host?: string | null;
+  tagged: boolean;
+  // SPL that finds exactly what this fire wrote.
+  search?: string | null;
+}
+
+export interface TriggerOut {
+  id: number;
+  name: string;
+  description?: string | null;
+  pack_id?: number | null;
+  pack_name?: string | null;
+  has_events: boolean;
+  events_count: number;
+  // The pasted events; only on a single-trigger GET.
+  events?: string | null;
+  target_id: number;
+  target_name?: string | null;
+  overrides: TriggerOverrides;
+  options: TriggerOptions;
+  created_by?: string | null;
+  created_at: string;
+  fire_count: number;
+  last_fire?: TriggerFireOut | null;
+}
+
+export interface TriggerPreview {
+  kind: string;
+  payload: string;
+  events_total: number;
+  bytes_total: number;
+  timestamps_parsed: number;
+  recorded_span_s?: number | null;
+  earliest_s?: number | null;
+  latest_s?: number | null;
+  meta: TriggerOverrides;
+  notes: string[];
+  events: { time_s: number; event: string }[];
 }

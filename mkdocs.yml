@@ -58,5 +58,6 @@ nav:
   - Worker contract: WORKER-CONTRACT.md
   - Control plane: control-plane.md
   - Packs: PACKS.md
+  - Triggers: TRIGGERS.md
   - Integration harness: harness.md
   - Phase 0 review: PHASE0-REVIEW.md

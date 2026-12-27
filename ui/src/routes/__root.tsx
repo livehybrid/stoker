@@ -117,6 +117,7 @@ const NAV: NavItem[] = [
   { to: "/", label: "Dashboard" },
   { to: "/runs", label: "Runs" },
   { to: "/specs", label: "Specs" },
+  { to: "/triggers", label: "Triggers" },
   { to: "/packs", label: "Packs" },
   { to: "/repos", label: "Repos" },
   { to: "/targets", label: "Targets" },

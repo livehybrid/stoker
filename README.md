@@ -47,7 +47,7 @@ flowchart TB
     AGENT -->|"gzip HEC POST"| SPLUNK
 ```
 
-The control plane never generates load itself. It owns state in Postgres (the source of truth), mints a per-run JWT, and drives a pluggable **ExecutionDriver** to launch worker containers. Each worker is an **agent** plus an **engine subprocess**: the engine only produces events and hands each one to the agent over a local unix socket (NDJSON); the agent owns metadata stamping, the pacing token bucket, HEC delivery and the whole control-plane conversation. Commands (release at T0, retarget, drain) ride heartbeat responses (push, not poll).
+The control plane never generates load itself (the one capped exception is a [trigger](docs/TRIGGERS.md), a few events sent on demand). It owns state in Postgres (the source of truth), mints a per-run JWT, and drives a pluggable **ExecutionDriver** to launch worker containers. Each worker is an **agent** plus an **engine subprocess**: the engine only produces events and hands each one to the agent over a local unix socket (NDJSON); the agent owns metadata stamping, the pacing token bucket, HEC delivery and the whole control-plane conversation. Commands (release at T0, retarget, drain) ride heartbeat responses (push, not poll).
 
 ## Features
 
@@ -63,9 +63,10 @@ The control plane never generates load itself. It owns state in Postgres (the so
 - **API access for CI/CD + Swagger.** Admin-issued API tokens (`stk_...`, role-scoped, stored only as a SHA-256 hash, revocable, optional expiry) authenticate non-interactive callers via `Authorization: Bearer`, alongside the browser session. The whole REST API is documented as OpenAPI with **Swagger UI at `/docs`** (an Authorize box takes a token), so the spec drives client codegen.
 - **Multiple packs in one run.** A spec can name additional eventgen packs beyond its primary one; the control plane merges them into a single synthesised bundle at provision time — the union of their stanzas and samples, namespaced per pack so two packs that both ship a `web.sample` cannot collide — so the worker contract is unchanged and a merged run paces exactly like a single-pack one. The run's rate is split across every stanza of the merged set by the usual declared-rate weighting, not evenly per pack. eventgen only: rawreplay is a single dataset pinned to one worker and metric packs are built from a `metricgen` config, so a merge involving either is refused at submit (`422 multi_pack_engine_unsupported`).
 - **Packs from git — or uploaded.** Register a git repo (HTTPS PAT or SSH deploy key); Stoker clones it, indexes pack roots, lints them and resyncs on a GitHub push webhook (per-repo HMAC). No git access? Upload a pack as a tarball/zip from the Packs page (`POST /api/packs/upload`; extraction is traversal/symlink/zip-bomb hardened), and **Download** any pack back out as the same shape of archive (`GET /api/packs/{id}/export`) to carry it to another instance — a rawreplay pack's dataset is embedded on the way out, so it replays without internet access. A local pack directory can also be registered directly (`POST /api/packs`).
-- **Bundled starter packs, out of the box.** The server image ships the repo's `packs/` set (web/AWS/tutorial eventgen packs, the attack-replay Piston pack, the operational metric packs) and registers them automatically at boot — a fresh deployment has runnable packs with no git repo or sideloading. Opt out by unsetting `STOKER_BUILTIN_PACKS_DIR`.
+- **Bundled starter packs, out of the box.** The server image ships the repo's `packs/` set (web/AWS/tutorial eventgen packs, the attack-replay Piston pack, five trigger packs, the operational metric packs) and registers them automatically at boot — a fresh deployment has runnable packs with no git repo or sideloading. Opt out by unsetting `STOKER_BUILTIN_PACKS_DIR`.
 - **Replay is single-worker.** A rawreplay run is forced to one worker (a multi-worker replay spec is rejected `409 replay_single_worker` at submit, and pinned at provision and scale).
 - **Materialise attack_data from `security_content`.** `tools/security_content_packs.py` turns a `splunk/security_content` checkout into rawreplay packs — one per detection's `attack_data` dataset — so you can replay the exact telemetry a chosen detection fires on against a target. It reuses the SSRF-safe `dataset_url` fetch; see [docs/PACKS.md](docs/PACKS.md#materialising-packs-from-splunksecurity_content).
+- **Triggers: fire a detection's events on demand.** A trigger is a saved one-shot: a small, known set of events (a failed-login burst, a password spray, one root login, a recorded `attack_data` capture, or events you paste in) and the target it goes to. Fire it from the Triggers page or with one API call (`POST /api/triggers/<name>/fire`) to test a search, give a demo or prove a detection in a pipeline. The events land in the recent past with their gaps intact, tagged with a fire id you can search for; the response is the result, and a fire HEC refused is a `502`, so `curl --fail` stops the step. Five authored trigger packs are bundled, and every `sc-*` replay pack works as one. See [docs/TRIGGERS.md](docs/TRIGGERS.md).
 - **Dogfood telemetry.** The control plane can stream its own run metrics to a HEC target for self-observability (off unless configured). The shippable [`dashboards/stoker-observability`](dashboards/stoker-observability/README.md) Splunk app renders that stream: a fleet overview (delivered-vs-target eps, pacing lag, HEC outcomes, all runs) and a per-run drill-down.
 
 ## Quick starts
@@ -133,6 +134,12 @@ curl -sX POST https://stoker.mydomain.com/api/specs/42/run \
   -H "Authorization: Bearer $STOKER_CI_TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
+```bash
+# Fire a saved trigger (the events a detection is written for); non-zero exit if HEC refused them
+curl --fail -sSX POST https://stoker.mydomain.com/api/triggers/ssh-brute-force/fire \
+  -H "Authorization: Bearer $STOKER_CI_TOKEN"
+```
+
 A token carries its own role (a CI token can be `operator` without holding admin), can be revoked (`DELETE /api/tokens/{id}`) or expired, and is attributed in the audit trail (`started_by = token:github-ci`). Interactive docs: **Swagger UI at `/docs`**, ReDoc at `/redoc`, spec at `/openapi.json` (the `bearerAuth` scheme drives the Authorize box and client codegen).
 
 To capture an existing spec as reproducible automation, `GET /api/specs/{id}/export` returns the `POST /api/specs` body, the pack/target it references (by id **and** name, for remapping across environments), and a ready-to-run curl — so a spec built once in the UI can be checked into a pipeline. Targets and specs are created the same way (`POST /api/targets`, `POST /api/specs`); the export never includes the target's HEC token, so inject that from a CI secret when recreating the target.
@@ -170,6 +177,7 @@ the subset that matters for a fleet deployment. Secrets (`*_TOKEN`,
 | `STOKER_BACKPRESSURE_MIN_RATE_FRACTION` | `0.1` | Floor, as a fraction of the originally requested rate. Still failing at the floor escalates to a drain. |
 | `STOKER_BACKPRESSURE_MIN_FAILED_FRACTION` | `0.5` | Share of recent fleet delivery attempts that must fail to count as struggling. |
 | `STOKER_BACKPRESSURE_SUSTAINED_S` | `60` | How long that must hold before acting (and between successive steps). |
+| `STOKER_TRIGGER_MAX_EVENTS` / `STOKER_TRIGGER_MAX_BYTES` | `20000` / 32 MiB | The most one [trigger](docs/TRIGGERS.md) fire may send. Larger payloads are refused and belong to a run. |
 | `DOGFOOD_HEC_URL` / `DOGFOOD_HEC_TOKEN` | unset | Enable self-telemetry (`stoker:job` / `stoker:metrics`) to a HEC target — feeds the [observability dashboards](dashboards/stoker-observability/README.md). |
 | `STOKER_ADMIN_USER` / `STOKER_ADMIN_PASSWORD` | first-visit setup | Bootstrap admin; unset shows a first-visit setup screen instead. |
 | `PORTAINER_HOST` / `PORTAINER_TOKEN` / `PORTAINER_ENDPOINT` | — / — / `6` | Swarm fleet only (Portainer API). |

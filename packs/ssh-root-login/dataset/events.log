@@ -1,0 +1,2 @@
+Mar 14 03:14:07 db-02 sshd[30112]: Accepted password for root from 198.51.100.23 port 40022 ssh2
+Mar 14 03:14:07 db-02 sshd[30112]: pam_unix(sshd:session): session opened for user root by (uid=0)
