@@ -91,11 +91,11 @@ Defaults in brackets; each is validated with the stated minimum:
 
 | Var | Default | Meaning |
 |---|---|---|
-| `STOKER_OUTPUT_SOCKET` | `/tmp/stoker-output.sock` | the agent's AF_UNIX stream listener |
+| `STOKER_OUTPUT_SOCKET` | managed: `/tmp/stoker-output.sock`; standalone: a private `<tmpdir>/stoker-output-<pid>-<random>.sock` | the agent's AF_UNIX stream listener. Standalone agents never take over a path another live process is listening on (see "Several agents on one host") |
 | `STOKER_HEARTBEAT_S` | `5.0` | standalone heartbeat cadence (managed cadence comes from the slice `telemetry.interval_s`) |
 | `STOKER_OVERDRIVE` | `1.15` | conf-rewrite headroom; the engine runs ~15 % hot (min 1.0) |
 | `STOKER_CATCHUP_S` | `5.0` | bounded catch-up window (min 0) |
-| `STOKER_METRICS_PORT` | `9100` | `prometheus_client` exporter port; `0` disables (and avoids importing it) |
+| `STOKER_METRICS_PORT` | `9100` | `prometheus_client` exporter port; `0` disables (and avoids importing it). Standalone: a port already in use logs a warning and the agent runs on without the exporter |
 | `STOKER_DEADMAN_S` | `600.0` | managed dead-man window (min 1). Drivers do not project it by default, so the 600 s default applies unless an operator sets it |
 | `STOKER_DRAIN_BUDGET_S` | `40.0` | whole-drain deadline (min 1); kept under the 45 s SIGTERM budget |
 | `STOKER_HEC_VERIFY_TLS` | `1` | verify HEC TLS certificates; `0` disables (self-signed labs) |
@@ -110,6 +110,22 @@ Defaults in brackets; each is validated with the stated minimum:
 | `STOKER_FAST_ENVELOPE` | `1` | `0` keeps the classic socket envelope with firebox (see "HEC-line envelope"); the control plane projects it from the spec's `fast_envelope` |
 | `FIREBOX_SOCKET_CONNECTIONS` | `per-thread` | firebox opens one agent-socket connection per generator thread (`single` shares one) |
 | `EVENTGEN_LOG_DIR` | `<workdir>/eventgen-logs` | eventgen's rotating log dir (created if absent); the agent sets it when unset |
+
+### Several agents on one host
+
+Every agent binds a unix socket for its engine and, unless disabled, a Prometheus exporter port. Agents that share a filesystem and network namespace (several standalone agents started from one shell, or containers sharing `/tmp` or using `--network host`) must not share either.
+
+- **Output socket, standalone.** With `STOKER_OUTPUT_SOCKET` unset, each standalone agent picks its own path, `stoker-output-<pid>-<random>.sock` in the temp dir (`$TMPDIR`, else `/tmp`), the same per-worker approach the in-process driver uses. The path is logged at start (`output socket: ...`). Nothing needs configuring.
+- **An explicit `STOKER_OUTPUT_SOCKET`, standalone.** Before binding, the agent connects to the path. If something accepts, the agent refuses to start and exits `2` with `output socket <path> is already in use by another running process ... Give each agent its own path`: set a distinct path per agent (or unset it). If the connect is refused the file is a stale socket from a dead agent: it is removed and the path bound. A path that exists and is not a socket is refused, never deleted. On exit an agent removes the socket file only if it is still the one it bound (same device, inode and change time), so it never deletes a newer agent's socket.
+- **Metrics port, standalone.** The default `9100` is the same for every agent. When it is already taken the agent logs `metrics port <n> is already in use ...; continuing WITHOUT the Prometheus exporter` and carries on; event delivery is not affected or delayed. Give each agent its own `STOKER_METRICS_PORT` to scrape them all, or `0` to disable the exporter.
+- **Managed mode is unchanged.** Managed workers keep the fixed `/tmp/stoker-output.sock` default (one worker per container), take over whatever is at the path, and treat a busy metrics port as fatal, exactly as before. The in-process driver already gives each worker its own `STOKER_OUTPUT_SOCKET` and sets `STOKER_METRICS_PORT=0`.
+
+Example, two standalone agents on one host with metrics scraped from both:
+
+```bash
+STOKER_STANDALONE=1 STOKER_METRICS_PORT=9101 ... python -m stoker_agent &
+STOKER_STANDALONE=1 STOKER_METRICS_PORT=9102 ... python -m stoker_agent &
+```
 
 ## Spec slice (claim response / standalone synthesis)
 

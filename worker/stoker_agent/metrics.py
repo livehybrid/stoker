@@ -7,6 +7,7 @@ tests) carry no dependency on it.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import time
@@ -130,15 +131,35 @@ class EngineCpuTracker(object):
 class Metrics(object):
     """Gauge exporter; values are pushed from the heartbeat loop."""
 
-    def __init__(self, port):
-        # type: (int) -> None
+    def __init__(self, port, tolerate_busy_port=False):
+        # type: (int, bool) -> None
         self._port = int(port)
+        # tolerate_busy_port (standalone mode): a port already taken (typically
+        # by another agent on the same host) logs a warning and the agent runs
+        # on without the exporter. Off (managed mode) the bind error propagates
+        # exactly as before.
+        self._tolerate_busy = tolerate_busy_port
         self._gauges = {}  # type: Dict[str, Any]
         self._started = False
 
     def start(self):
         if self._port <= 0:
             return
+        if self._tolerate_busy:
+            try:
+                self._start()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+                log.warning(
+                    "metrics port %d is already in use (another agent on this "
+                    "host?); continuing WITHOUT the Prometheus exporter. Event "
+                    "delivery is unaffected. Set a distinct STOKER_METRICS_PORT "
+                    "per agent, or 0 to disable metrics.", self._port)
+            return
+        self._start()
+
+    def _start(self):
         from prometheus_client import Gauge, start_http_server
         for name in _PAGE_NAMES:
             self._gauges[name] = Gauge("stoker_" + name,

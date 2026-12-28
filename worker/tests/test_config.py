@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from stoker_agent.config import Config, ConfigError, load_config
@@ -46,7 +48,12 @@ class TestStandalone:
 
     def test_tuning_defaults(self):
         cfg = load_config(standalone_env())
-        assert cfg.output_socket == "/tmp/stoker-output.sock"
+        # standalone: a private per-agent path in the temp dir, never the
+        # fixed managed default (several agents on one host would share it)
+        assert cfg.output_socket != "/tmp/stoker-output.sock"
+        assert os.path.basename(cfg.output_socket).startswith(
+            "stoker-output-%d-" % os.getpid())
+        assert cfg.output_socket.endswith(".sock")
         assert cfg.heartbeat_s == 5.0
         assert cfg.overdrive == 1.15
         assert cfg.catchup_s == 5.0

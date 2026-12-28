@@ -29,7 +29,7 @@ from .metrics import (CpuTracker, EngineCpuTracker, Metrics,
 from . import shaping
 from .pacing import TokenBucket
 from .slice import SliceError, SpecSlice, parse_iso8601
-from .sockserver import SocketServer, make_filler
+from .sockserver import SocketInUseError, SocketServer, make_filler
 
 log = logging.getLogger("stoker.agent")
 
@@ -209,7 +209,10 @@ class Agent(object):
         control = None
         sl = None
         cpu = CpuTracker()
-        metrics = Metrics(cfg.metrics_port)
+        # Standalone: a metrics port another agent already holds is a warning,
+        # never a reason to stop delivering events. Managed: unchanged.
+        metrics = (Metrics(cfg.metrics_port, tolerate_busy_port=True)
+                   if cfg.standalone else Metrics(cfg.metrics_port))
         conf_path = os.path.join(workdir, "eventgen.conf")
         try:
             try:
@@ -280,9 +283,14 @@ class Agent(object):
                 envelope, engine_env = self._eventgen_envelope(
                     cfg, sl, is_rawreplay or is_metrics)
                 metrics.start()
+                # Standalone listeners are exclusive: refuse a path another live
+                # agent is listening on, and remove only their own file on stop.
                 self._sock = SocketServer(cfg.output_socket, self._hec,
                                           self._bucket, make_filler(sl),
-                                          gated=gated, envelope=envelope)
+                                          gated=gated, envelope=envelope,
+                                          exclusive=cfg.standalone)
+                if cfg.standalone:
+                    log.info("output socket: %s", cfg.output_socket)
                 self._sock.start()
                 # cwd rooted at the pack so the engine resolves relative pack
                 # paths (eventgen's file-token replacement samples/foo.sample;
@@ -348,7 +356,8 @@ class Agent(object):
                 log.error("superseded: %s", exc)
                 self.request_drain("superseded")
             except (bundle_mod.BundleError, SliceError,
-                    confrewrite.ConfRewriteError, EngineError) as exc:
+                    confrewrite.ConfRewriteError, EngineError,
+                    SocketInUseError) as exc:
                 log.error("setup failed: %s", exc)
                 self._exit_code = EXIT_CONFIG
                 self.request_drain("setup-failure")

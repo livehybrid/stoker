@@ -16,10 +16,12 @@ generator process is one core), not extra throughput past the bucket.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import socket
+import stat
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -36,6 +38,52 @@ _MAX_BUFFER = 4 * 1024 * 1024  # discard pathological unterminated lines
 # per generator process and they arrive together, so a backlog of 1 would refuse
 # (or stall) every producer after the first.
 _ACCEPT_BACKLOG = 64
+
+
+class SocketInUseError(RuntimeError):
+    """Another live process is already listening at the output socket path.
+
+    Raised by an exclusive (standalone) listener instead of silently taking the
+    address over: two agents on one path means one agent's engine feeds the
+    other agent's HEC, and the first agent's own events are lost."""
+
+
+def _probe_listener(path):
+    # type: (str) -> bool
+    """True when something is accepting connections on the unix socket at path.
+
+    A refused connect (ECONNREFUSED) is the signature of a stale socket file left
+    behind by a dead process; ENOENT means the file vanished in between."""
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1.0)
+    try:
+        probe.connect(path)
+    except socket.timeout:
+        # A full accept backlog times out rather than refusing: a live
+        # listener that is merely busy is still a live listener.
+        return True
+    except OSError as exc:
+        if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+            return False
+        raise
+    finally:
+        probe.close()
+    return True
+
+
+def _file_id(st):
+    # type: (os.stat_result) -> tuple
+    """Identity of a socket file: device + inode, plus the change time so an
+    inode number recycled by a newcomer's bind is not mistaken for ours."""
+    return (st.st_dev, st.st_ino, st.st_ctime_ns)
+
+
+def _in_use_message(path):
+    # type: (str) -> str
+    return ("output socket %s is already in use by another running process "
+            "(probably another Stoker agent). Give each agent its own path: set a "
+            "distinct STOKER_OUTPUT_SOCKET per agent, or leave it unset so each "
+            "standalone agent picks a private one." % path)
 
 
 def make_filler(spec):
@@ -63,8 +111,9 @@ def make_filler(spec):
 class SocketServer(object):
     """Listener thread for STOKER_OUTPUT_SOCKET."""
 
-    def __init__(self, path, hec, bucket, filler, gated=True, envelope="stoker"):
-        # type: (str, Any, TokenBucket, Callable[[Dict[str, Any]], Dict[str, Any]], bool, str) -> None
+    def __init__(self, path, hec, bucket, filler, gated=True, envelope="stoker",
+                 exclusive=False):
+        # type: (str, Any, TokenBucket, Callable[[Dict[str, Any]], Dict[str, Any]], bool, str, bool) -> None
         if envelope not in ENVELOPES:
             raise ValueError("envelope must be one of %r, got %r" % (ENVELOPES, envelope))
         # "stoker": every line is decoded, metadata filled and re-queued as a
@@ -77,6 +126,14 @@ class SocketServer(object):
         self._bucket = bucket
         self._fill = filler
         self._gated = gated
+        # exclusive (standalone mode): never take over a path another live
+        # process is listening on, and on stop remove only the socket file this
+        # listener bound (matched by device + inode). Off (managed mode) keeps
+        # the original behaviour exactly: unlink whatever is there and bind,
+        # and unlink whatever is at the path on stop. A managed worker owns its
+        # container's /tmp, or is handed a unique path by its driver.
+        self._exclusive = exclusive
+        self._bound_id = None  # type: Optional[tuple]
         self._stop = threading.Event()
         self._listener = None  # type: Optional[socket.socket]
         # Every live connection and its reader thread. CONCURRENT by design: the
@@ -97,10 +154,13 @@ class SocketServer(object):
 
     def start(self):
         # Bind before returning so the engine can never race the listener.
-        if os.path.exists(self._path):
-            os.unlink(self._path)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        listener.bind(self._path)
+        if self._exclusive:
+            listener = self._bind_exclusive()
+        else:
+            if os.path.exists(self._path):
+                os.unlink(self._path)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(self._path)
         # Backlog for several concurrent engine processes, not 1.
         listener.listen(_ACCEPT_BACKLOG)
         listener.settimeout(0.5)
@@ -135,7 +195,9 @@ class SocketServer(object):
         for thread in threads:
             if thread.is_alive():
                 thread.join(max(0.0, deadline - time.monotonic()))
-        if os.path.exists(self._path):
+        if self._exclusive:
+            self._unlink_own()
+        elif os.path.exists(self._path):
             try:
                 os.unlink(self._path)
             except OSError:
@@ -152,6 +214,63 @@ class SocketServer(object):
             return len(self._conns)
 
     # -- internals -------------------------------------------------------
+
+    def _bind_exclusive(self):
+        # type: () -> socket.socket
+        """Bind the path without ever displacing a live listener.
+
+        An existing socket file is probed with a connect: accepted means a live
+        listener (refuse with SocketInUseError), refused means a stale file from
+        a dead process (remove it and bind). Anything at the path that is not a
+        socket is refused too, rather than deleted."""
+        path = self._path
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                raise SocketInUseError(
+                    "output socket path %s exists and is not a socket; refusing "
+                    "to remove it. Point STOKER_OUTPUT_SOCKET at a free path."
+                    % path)
+            if _probe_listener(path):
+                raise SocketInUseError(_in_use_message(path))
+            log.info("removing stale output socket %s (nothing listening)", path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            listener.bind(path)
+        except OSError as exc:
+            listener.close()
+            if exc.errno == errno.EADDRINUSE:
+                # Lost a race with another agent binding the same path between
+                # the probe and our bind.
+                raise SocketInUseError(_in_use_message(path))
+            raise
+        self._bound_id = _file_id(os.lstat(path))
+        return listener
+
+    def _unlink_own(self):
+        """Remove the socket file only if it is still the one this listener
+        bound. A newer agent that has since bound the same path keeps its file."""
+        if self._bound_id is None:
+            return
+        try:
+            st = os.lstat(self._path)
+        except OSError:
+            return
+        if _file_id(st) != self._bound_id:
+            log.warning("output socket %s now belongs to another process; "
+                        "leaving it in place", self._path)
+            return
+        try:
+            os.unlink(self._path)
+        except OSError:
+            pass
 
     def _run(self):
         """Accept loop: one reader thread per connection."""
