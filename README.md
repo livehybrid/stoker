@@ -103,6 +103,17 @@ docker run --rm \
   ghcr.io/livehybrid/stoker-worker:latest
 ```
 
+#### Several standalone agents on one host
+
+Each standalone agent gets its own output socket by default (`stoker-output-<pid>-<random>.sock` in the temp dir), so several agents started on one host never share one. If you set `STOKER_OUTPUT_SOCKET` yourself, give every agent a different path: an agent whose path is already being listened on by another process refuses to start (exit `2`, `output socket <path> is already in use ... Give each agent its own path`) instead of taking it over, while a stale socket left by a dead agent is cleaned up automatically. The metrics exporter defaults to port `9100` for every agent; when the port is taken the agent warns (`metrics port 9100 is already in use ...; continuing WITHOUT the Prometheus exporter`) and keeps delivering events. Set a distinct `STOKER_METRICS_PORT` per agent to scrape each one, or `0` to disable it:
+
+```bash
+STOKER_STANDALONE=1 STOKER_METRICS_PORT=9101 STOKER_BUNDLE=packs/flatline ... python -m stoker_agent &
+STOKER_STANDALONE=1 STOKER_METRICS_PORT=9102 STOKER_BUNDLE=packs/flatline ... python -m stoker_agent &
+```
+
+Containers each get their own `/tmp` and network namespace, so this only matters when they share `/tmp` or run with `--network host`. Managed (control-plane) workers are unaffected. Details in [docs/WORKER-CONTRACT.md](docs/WORKER-CONTRACT.md#several-agents-on-one-host).
+
 See [docs/WORKER-CONTRACT.md](docs/WORKER-CONTRACT.md) for the full environment contract (managed and standalone modes), the socket protocol and the pacing mechanism.
 
 ### Control plane

@@ -22,7 +22,11 @@ RATE_MODES = ("eps", "per_day_gb", "count_interval")
 # engine-agnostic. STOKER_ENGINE selects.
 ENGINES = ("eventgen", "rawreplay", "metrics")
 
+# Managed mode's default (one worker per container, or a driver-assigned path).
+# Standalone mode does NOT use it: see standalone_output_socket().
 DEFAULT_OUTPUT_SOCKET = "/tmp/stoker-output.sock"
+# AF_UNIX sun_path is 108 bytes on Linux and 104 on macOS, NUL included.
+_MAX_UNIX_PATH = 103
 DEFAULT_HEARTBEAT_S = 5.0
 DEFAULT_OVERDRIVE = 1.15
 DEFAULT_CATCHUP_S = 5.0
@@ -188,6 +192,26 @@ def _as_bool(key, val):
     raise ConfigError("%s must be a boolean (0/1), got %r" % (key, val))
 
 
+def standalone_output_socket(pid=None, tmpdir=None, token=None):
+    # type: (Optional[int], Optional[str], Optional[str]) -> str
+    """A private output socket path for one standalone agent.
+
+    Several standalone agents on one host share /tmp, so a fixed default path
+    would have every agent bind the same address and one agent's engine feed
+    another agent's HEC. Each agent gets its own path instead, the same way the
+    in-process driver gives each worker its own socket: the temp dir plus a
+    name unique to this agent (its pid, and a random token so agents with the
+    same pid in containers sharing /tmp still differ)."""
+    pid = os.getpid() if pid is None else pid
+    token = token if token is not None else os.urandom(4).hex()
+    name = "stoker-output-%d-%s.sock" % (pid, token)
+    base = tmpdir if tmpdir is not None else tempfile.gettempdir()
+    path = os.path.join(base, name)
+    if len(path.encode("utf-8")) > _MAX_UNIX_PATH and os.path.isdir("/tmp"):
+        path = os.path.join("/tmp", name)  # TMPDIR too deep for a unix socket
+    return path
+
+
 def load_config(env=None):
     # type: (Optional[Mapping[str, str]]) -> Config
     """Parse the environment contract into a frozen Config."""
@@ -197,7 +221,12 @@ def load_config(env=None):
     standalone = _get(env, "STOKER_STANDALONE") in ("1", "true", "yes")
 
     # Common tuning (defaults per contract).
-    output_socket = _get(env, "STOKER_OUTPUT_SOCKET") or DEFAULT_OUTPUT_SOCKET
+    output_socket = _get(env, "STOKER_OUTPUT_SOCKET")
+    if output_socket is None:
+        # Standalone agents get a path of their own; managed workers keep the
+        # fixed default (each runs in its own container or is handed a path).
+        output_socket = (standalone_output_socket() if standalone
+                         else DEFAULT_OUTPUT_SOCKET)
     heartbeat_s = _as_float("STOKER_HEARTBEAT_S",
                             _get(env, "STOKER_HEARTBEAT_S") or str(DEFAULT_HEARTBEAT_S),
                             minimum=0.1)
